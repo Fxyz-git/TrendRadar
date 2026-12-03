@@ -6,6 +6,8 @@ name: CLS to Feishu
 #    （实测 30 条跨度 45.8 分钟 = 0.65 条/分钟，20 分钟约 13 条，余量 2.3 倍）
 #  · output/ 通过 Actions 缓存跨轮持久化，保证 report.mode=incremental 真的只推新增
 #  · 飞书 webhook 走仓库 Secret，TrendRadar loader 会优先读环境变量
+#  · keep-alive：公开仓库的定时任务 60 天无 commit 会被 GitHub 自动停用，
+#    这里每 25 天写一次时间戳，把定时任务永久养住
 # ═══════════════════════════════════════════════════════════════
 
 on:
@@ -13,12 +15,14 @@ on:
     - cron: "*/20 * * * *"
   workflow_dispatch:
 
+# cancel-in-progress 必须是 false：
+# 中途被取消时 Save data cache 不会执行，下一轮就丢了去重基线、把 30 条重推一遍
 concurrency:
   group: cls-feishu
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   crawl:
@@ -75,3 +79,26 @@ jobs:
         with:
           path: output
           key: tr-data-${{ github.run_id }}
+
+      # 公开仓库的 schedule 在 60 天无 commit 后会被自动停用（GitHub 官方行为，
+      # cache 存取不算活动）。每 25 天写一次时间戳，避免几周后推送静默消失。
+      - name: Keep-alive
+        if: always()
+        continue-on-error: true
+        run: |
+          set -u
+          NOW=$(date +%s)
+          LAST=$(cat .github/keepalive.txt 2>/dev/null || echo 0)
+          case "$LAST" in (*[!0-9]*|"") LAST=0 ;; esac
+          DIFF=$(( NOW - LAST ))
+          echo "距上次 keep-alive: $(( DIFF / 86400 )) 天"
+          if [ "$DIFF" -lt 2160000 ]; then
+            echo "未满 25 天，跳过"
+            exit 0
+          fi
+          echo "$NOW" > .github/keepalive.txt
+          git config user.name  "cls-feishu-bot"
+          git config user.email "cls-feishu-bot@users.noreply.github.com"
+          git add .github/keepalive.txt
+          git commit -m "chore: keepalive $(date -u +%Y-%m-%d)"
+          git push
