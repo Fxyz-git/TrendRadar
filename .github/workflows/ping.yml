@@ -1,9 +1,13 @@
 name: ping
 on:
+  push:
   workflow_dispatch:
 jobs:
   p:
     runs-on: ubuntu-latest
     steps:
       - name: hello
-        run: echo "ping ok from $(uname -a)"
+        run: |
+          echo "ping ok"
+          uname -a
+          date -u
